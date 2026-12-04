@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Undervisited Radar: rank games under 25,000 visits likely to reach 100,000.
+"""Rank under-visited games that can still reach 100,000 visits.
 
-Reads INPUT_DIR/<id>.in and writes OUTPUT_DIR/<id>.out. Deterministic, stdlib
-only. Name, creator, id, and snapshot date are not features. Tied scores keep
-earlier input order; that order is not a feature.
+Reads INPUT_DIR/*.in and writes OUTPUT_DIR/<id>.out. Stdlib only. Deterministic.
+Name, creator, id, and snapshot date are never features. Equal input scores keep
+file order, which is a tie break, not a signal.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LENGTH_KEY = {
+
+LENGTH_BY_KIND = {
     "quiet": "len_quiet",
     "normal": "len_normal",
     "boom": "len_boom",
@@ -23,41 +24,45 @@ LENGTH_KEY = {
 
 
 def load_params() -> dict:
-    with (HERE / "params.json").open(encoding="utf-8") as fh:
-        raw = json.load(fh)
-    out = {
-        "target_visits": float(raw["target_visits"]),
-        "eligible_below": float(raw["eligible_below"]),
-        "horizon_days": float(raw["horizon_days"]),
-        "breadth_ratio": float(raw["breadth_ratio"]),
-        "boom_breadth": float(raw["boom_breadth"]),
-        "normal_breadth_lo": float(raw["normal_breadth_lo"]),
-        "normal_breadth_hi": float(raw["normal_breadth_hi"]),
-        "empty_breadth": float(raw["empty_breadth"]),
-        "empty_trend": float(raw["empty_trend"]),
-        "max_picks": int(raw["max_picks"]),
-        "pers_floor": float(raw["pers_floor"]),
-        "pers_cap": float(raw["pers_cap"]),
-        "fav_weight": float(raw["fav_weight"]),
-        "fav_cap": float(raw["fav_cap"]),
-        "sess_weight": float(raw["sess_weight"]),
-        "sess_cap": float(raw["sess_cap"]),
-        "spike_hard": float(raw["spike_hard"]),
-        "spike_hard_pen": float(raw["spike_hard_pen"]),
-        "spike_mid": float(raw["spike_mid"]),
-        "spike_mid_pen": float(raw["spike_mid_pen"]),
-        "decline_spike": float(raw["decline_spike"]),
-        "decline_pen": float(raw["decline_pen"]),
-        "decline_frac": float(raw["decline_frac"]),
-        "decline_last": float(raw["decline_last"]),
-        "slope_floor": float(raw["slope_floor"]),
-        "slope_cap": float(raw["slope_cap"]),
-        "slope_weight": float(raw["slope_weight"]),
-        "short_quality": float(raw["short_quality"]),
+    raw = json.loads((HERE / "params.json").read_text(encoding="utf-8"))
+    eligibility = raw["eligibility"]
+    week = raw["week"]
+    lengths = raw["lengths"]
+    score = raw["score"]
+    return {
+        "target_visits": float(eligibility["target_visits"]),
+        "eligible_below": float(eligibility["eligible_below"]),
+        "horizon_days": float(eligibility["horizon_days"]),
+        "max_picks": int(eligibility["max_picks"]),
+        "breadth_ratio": float(week["breadth_ratio"]),
+        "boom_breadth": float(week["boom_breadth"]),
+        "normal_breadth_lo": float(week["normal_breadth_lo"]),
+        "normal_breadth_hi": float(week["normal_breadth_hi"]),
+        "empty_breadth": float(week["empty_breadth"]),
+        "empty_trend": float(week["empty_trend"]),
+        "len_quiet": int(lengths["quiet"]),
+        "len_normal": int(lengths["normal"]),
+        "len_boom": int(lengths["boom"]),
+        "len_empty": int(lengths["empty"]),
+        "pers_floor": float(score["pers_floor"]),
+        "pers_cap": float(score["pers_cap"]),
+        "fav_weight": float(score["fav_weight"]),
+        "fav_cap": float(score["fav_cap"]),
+        "sess_weight": float(score["sess_weight"]),
+        "sess_cap": float(score["sess_cap"]),
+        "spike_hard": float(score["spike_hard"]),
+        "spike_hard_pen": float(score["spike_hard_pen"]),
+        "spike_mid": float(score["spike_mid"]),
+        "spike_mid_pen": float(score["spike_mid_pen"]),
+        "decline_spike": float(score["decline_spike"]),
+        "decline_pen": float(score["decline_pen"]),
+        "decline_frac": float(score["decline_frac"]),
+        "decline_last": float(score["decline_last"]),
+        "slope_floor": float(score["slope_floor"]),
+        "slope_cap": float(score["slope_cap"]),
+        "slope_weight": float(score["slope_weight"]),
+        "short_quality": float(score["short_quality"]),
     }
-    for key in LENGTH_KEY.values():
-        out[key] = int(raw[key])
-    return out
 
 
 def as_float(value) -> float:
@@ -67,76 +72,82 @@ def as_float(value) -> float:
         return 0.0
 
 
-def mean(xs: list[float]) -> float:
-    return sum(xs) / len(xs) if xs else 0.0
-
-
-def median(xs: list[float]) -> float:
-    if not xs:
+def mean(values: list[float]) -> float:
+    if not values:
         return 0.0
-    ordered = sorted(xs)
-    n = len(ordered)
-    mid = n // 2
-    if n % 2:
-        return float(ordered[mid])
+    return sum(values) / len(values)
+
+
+def median(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
     return 0.5 * (ordered[mid - 1] + ordered[mid])
 
 
 def read_snapshot(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(data, dict) or not isinstance(data.get("games"), list):
-        raise ValueError("snapshot has no games list")
-    return data
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("games"), list):
+        raise ValueError(f"{path.name} has no games list")
+    return payload
 
 
-def align_window(daily: list, window: int) -> list[float]:
-    vals = [as_float(v) for v in daily]
-    if len(vals) >= window:
-        return vals[-window:]
-    return [0.0] * (window - len(vals)) + vals
+def tail(daily: list, window: int) -> list[float]:
+    values = [as_float(item) for item in daily]
+    if len(values) >= window:
+        return values[-window:]
+    return [0.0] * (window - len(values)) + values
 
 
 def platform_signals(games: list, params: dict) -> tuple[float, float]:
-    """Breadth and platform trend on two equal halves of the shared window.
+    """Breadth and platform trend on two equal halves of the modal window.
 
-    An odd modal length (for example 7) drops the oldest day so each half is
-    n//2 days. Unequal 3-vs-4 splits bias a flat week above 1.0. Breadth is
-    the share of games whose recent-half mean exceeds the previous-half mean
-    by the breadth ratio. Trend is the platform recent-half sum over the
-    previous-half sum. Absolute visit totals are not used.
+    An odd length (the public example is 7) drops the oldest day so each half
+    has window//2 days. A 3-vs-4 split would lift a flat week above 1.0.
+    Breadth is the share of all games whose recent-half mean beats the
+    previous-half mean by breadth_ratio. Trend is recent-half platform sum
+    over previous-half platform sum. Absolute visit totals are not used.
     """
     usable = [
-        g for g in games
-        if isinstance(g, dict) and isinstance(g.get("daily_visits"), list) and g["daily_visits"]
+        game
+        for game in games
+        if isinstance(game, dict)
+        and isinstance(game.get("daily_visits"), list)
+        and game["daily_visits"]
     ]
-    total = sum(1 for g in games if isinstance(g, dict))
+    total = sum(1 for game in games if isinstance(game, dict))
     if not usable or total == 0:
         return 0.0, 1.0
-    counts: dict[int, int] = {}
+
+    lengths: dict[int, int] = {}
     for game in usable:
-        n = len(game["daily_visits"])
-        counts[n] = counts.get(n, 0) + 1
-    window = max(counts, key=lambda n: (counts[n], n))
+        length = len(game["daily_visits"])
+        lengths[length] = lengths.get(length, 0) + 1
+    window = max(lengths, key=lambda length: (lengths[length], length))
     half = window // 2
     if half < 1:
         return 0.0, 1.0
-    span = 2 * half
-    prev_sum = 0.0
+
+    span = half * 2
+    previous_sum = 0.0
     recent_sum = 0.0
     growing = 0
     ratio = params["breadth_ratio"]
     for game in usable:
-        aligned = align_window(game["daily_visits"], window)
-        trimmed = aligned[-span:]
-        prev = trimmed[:half]
+        trimmed = tail(game["daily_visits"], window)[-span:]
+        previous = trimmed[:half]
         recent = trimmed[half:]
-        prev_sum += sum(prev)
+        previous_sum += sum(previous)
         recent_sum += sum(recent)
-        if mean(recent) > mean(prev) * ratio:
+        if mean(recent) > mean(previous) * ratio:
             growing += 1
+
     breadth = growing / total
-    if prev_sum > 0.0:
-        trend = recent_sum / prev_sum
+    if previous_sum > 0.0:
+        trend = recent_sum / previous_sum
     elif recent_sum > 0.0:
         trend = 2.0
     else:
@@ -147,11 +158,11 @@ def platform_signals(games: list, params: dict) -> tuple[float, float]:
 def week_type(breadth: float, trend: float, params: dict) -> str:
     """Boom, normal, empty, or quiet from breadth and trend only.
 
-    Empty uses normal_breadth_lo as its breadth ceiling, so the band between
-    empty_breadth and that floor cannot fall through to quiet. empty_trend is
-    1.07 rather than 1.05 so a flat high-total week still returns an empty
-    list. The cut stays under the flattest breakthrough trend in the practice
-    set, so a rising week is not called empty.
+    Boom is breadth above boom_breadth. Empty is a low trend and breadth
+    under the shared 0.35 ceiling (empty_breadth and normal_breadth_lo).
+    The empty trend cut is 1.07 so a flat high-total week still returns an
+    empty list, and it stays under the flattest breakthrough week in the
+    practice set. A rising low-breadth week is quiet, not empty.
     """
     empty_ceiling = max(params["empty_breadth"], params["normal_breadth_lo"])
     if breadth > params["boom_breadth"]:
@@ -164,77 +175,82 @@ def week_type(breadth: float, trend: float, params: dict) -> str:
 
 
 def live_series(daily: list) -> list[float]:
-    vals = [as_float(v) for v in daily]
-    i = 0
-    while i < len(vals) and vals[i] == 0.0:
-        i += 1
-    if i >= len(vals):
+    values = [as_float(item) for item in daily]
+    start = 0
+    while start < len(values) and values[start] == 0.0:
+        start += 1
+    if start >= len(values):
         return [0.0]
-    return vals[i:]
+    return values[start:]
 
 
 def log_slope(series: list[float]) -> float:
-    n = len(series)
-    if n < 3:
+    count = len(series)
+    if count < 3:
         return 0.0
-    ys = [math.log1p(v) for v in series]
-    mx = (n - 1) / 2.0
-    my = sum(ys) / n
-    num = 0.0
-    den = 0.0
-    for i, y in enumerate(ys):
-        dx = i - mx
-        num += dx * (y - my)
-        den += dx * dx
-    if den == 0.0:
+    ys = [math.log1p(value) for value in series]
+    mean_x = (count - 1) / 2.0
+    mean_y = sum(ys) / count
+    numerator = 0.0
+    denominator = 0.0
+    for index, y in enumerate(ys):
+        dx = index - mean_x
+        numerator += dx * (y - mean_y)
+        denominator += dx * dx
+    if denominator == 0.0:
         return 0.0
-    return num / den
+    return numerator / denominator
 
 
 def theil_sen(series: list[float]) -> float:
-    """Median pairwise log slope. Windows are short, so the pairs stay small."""
-    n = len(series)
-    if n < 4:
+    """Median pairwise log slope. Short windows keep the pair count small."""
+    count = len(series)
+    if count < 4:
         return log_slope(series)
-    ys = [math.log1p(v) for v in series]
+    ys = [math.log1p(value) for value in series]
     slopes: list[float] = []
-    for i in range(n):
-        yi = ys[i]
-        for j in range(i + 2, n):
-            slopes.append((ys[j] - yi) / (j - i))
+    for left in range(count):
+        left_y = ys[left]
+        for right in range(left + 2, count):
+            slopes.append((ys[right] - left_y) / (right - left))
     return median(slopes)
 
 
 def game_score(game: dict, params: dict) -> float:
-    """Recent level over needed daily visits, times persistence and conversion.
+    """(recent level / needed_daily) * persistence * conversion, with penalties.
 
-    A single-day spike, and a spike that has already faded, are penalized.
-    The log slope is capped so a tiny base cannot dominate the rank.
+    Recent level is the median of the last three daily counts. Persistence is
+    the recent-half mean over the previous-half mean, capped. Conversion uses
+    favorites per visit and session length. A one-day spike, and a spike that
+    has already faded, are penalized. The log slope is capped so a tiny base
+    cannot dominate the rank.
     """
-    raw = game.get("daily_visits") or []
-    series = live_series(raw if isinstance(raw, list) else [])
-    nobs = len(series)
+    raw = game.get("daily_visits")
+    if not isinstance(raw, list):
+        raw = []
+    series = live_series(raw)
+    observations = len(series)
     visits = as_float(game.get("visits"))
     needed = max(1.0, (params["target_visits"] - visits) / params["horizon_days"])
-    level = median([as_float(v) for v in raw[-3:]]) if isinstance(raw, list) and raw else 0.0
-    ratio = level / needed
+    recent_level = median([as_float(item) for item in raw[-3:]]) if raw else 0.0
+    ratio = recent_level / needed
 
-    half = max(1, nobs // 2)
-    prev_mean = mean(series[:half])
+    half = max(1, observations // 2)
+    previous_mean = mean(series[:half])
     recent_mean = mean(series[half:] or series[-1:])
-    if prev_mean > 0.0:
-        persistence = recent_mean / prev_mean
+    if previous_mean > 0.0:
+        persistence = recent_mean / previous_mean
     elif recent_mean > 0.0:
         persistence = 2.0
     else:
         persistence = 1.0
     persistence = min(params["pers_cap"], max(params["pers_floor"], persistence))
 
-    fav_rate = as_float(game.get("favorites")) / visits if visits else 0.0
+    favorite_rate = as_float(game.get("favorites")) / visits if visits else 0.0
     session = as_float(game.get("avg_session_min"))
     conversion = (
         1.0
-        + params["fav_weight"] * min(fav_rate, params["fav_cap"])
+        + params["fav_weight"] * min(favorite_rate, params["fav_cap"])
         + params["sess_weight"] * min(max(session, 0.0), params["sess_cap"]) / params["sess_cap"]
     )
 
@@ -245,12 +261,14 @@ def game_score(game: dict, params: dict) -> float:
         penalty *= params["spike_hard_pen"]
     elif spike >= params["spike_mid"]:
         penalty *= params["spike_mid_pen"]
-    if nobs >= 4 and spike >= params["decline_spike"]:
+    if observations >= 4 and spike >= params["decline_spike"]:
         peak_at = series.index(peak)
-        faded = sum(1 for value in series[peak_at + 1:] if value < peak * params["decline_frac"])
+        faded = sum(
+            1 for value in series[peak_at + 1:] if value < peak * params["decline_frac"]
+        )
         declined = (
             faded >= 2
-            and peak_at <= nobs - 3
+            and peak_at <= observations - 3
             and series[-1] < peak * params["decline_last"]
         )
         if declined:
@@ -259,7 +277,7 @@ def game_score(game: dict, params: dict) -> float:
     slope = theil_sen(series)
     slope = min(params["slope_cap"], max(params["slope_floor"], slope))
     slope_term = 1.0 + params["slope_weight"] * slope
-    quality = params["short_quality"] if nobs <= 2 else 1.0
+    quality = params["short_quality"] if observations <= 2 else 1.0
     return ratio * persistence * conversion * penalty * slope_term * quality
 
 
@@ -267,7 +285,7 @@ def rank(snapshot: dict, params: dict) -> list[str]:
     games = snapshot["games"]
     breadth, trend = platform_signals(games, params)
     kind = week_type(breadth, trend, params)
-    cap = min(params["max_picks"], params[LENGTH_KEY[kind]])
+    cap = min(params["max_picks"], params[LENGTH_BY_KIND[kind]])
     if cap <= 0:
         return []
 
@@ -275,65 +293,65 @@ def rank(snapshot: dict, params: dict) -> list[str]:
     for order, game in enumerate(games):
         if not isinstance(game, dict):
             continue
-        gid = game.get("id")
-        if not isinstance(gid, str):
+        game_id = game.get("id")
+        if not isinstance(game_id, str):
             continue
         if as_float(game.get("visits")) >= params["eligible_below"]:
             continue
-        scored.append((game_score(game, params), order, gid))
+        scored.append((game_score(game, params), order, game_id))
     scored.sort(key=lambda item: (-item[0], item[1]))
 
     ranked: list[str] = []
     seen: set[str] = set()
-    for _score, _order, gid in scored:
-        if gid in seen:
+    for _score, _order, game_id in scored:
+        if game_id in seen:
             continue
-        ranked.append(gid)
-        seen.add(gid)
+        ranked.append(game_id)
+        seen.add(game_id)
         if len(ranked) >= cap:
             break
     return ranked
 
 
 def validate(ranked: list[str], games: list, params: dict) -> list[str]:
-    eligible = set()
+    eligible: set[str] = set()
     for game in games:
         if not isinstance(game, dict):
             continue
-        gid = game.get("id")
-        if isinstance(gid, str) and as_float(game.get("visits")) < params["eligible_below"]:
-            eligible.add(gid)
-    out: list[str] = []
+        game_id = game.get("id")
+        if isinstance(game_id, str) and as_float(game.get("visits")) < params["eligible_below"]:
+            eligible.add(game_id)
+    kept: list[str] = []
     seen: set[str] = set()
-    for gid in ranked:
-        if not isinstance(gid, str) or gid in seen or gid not in eligible:
+    for game_id in ranked:
+        if not isinstance(game_id, str) or game_id in seen or game_id not in eligible:
             continue
-        out.append(gid)
-        seen.add(gid)
-        if len(out) >= params["max_picks"]:
+        kept.append(game_id)
+        seen.add(game_id)
+        if len(kept) >= params["max_picks"]:
             break
-    return out
+    return kept
 
 
 def write_answer(path: Path, ranked: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"ranked": ranked}, ensure_ascii=False, separators=(",", ":"))
-    path.write_text(payload + "\n", encoding="utf-8")
+    text = json.dumps({"ranked": ranked}, ensure_ascii=False, separators=(",", ":"))
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def main() -> None:
     params = load_params()
-    in_dir = Path(os.environ.get("INPUT_DIR", "/input"))
-    out_dir = Path(os.environ.get("OUTPUT_DIR", "/output"))
-    if not in_dir.is_dir():
-        raise SystemExit(f"missing input dir {in_dir}")
-    cases = sorted(p for p in in_dir.iterdir() if p.is_file() and p.suffix == ".in")
+    input_dir = Path(os.environ.get("INPUT_DIR", "/input"))
+    output_dir = Path(os.environ.get("OUTPUT_DIR", "/output"))
+    if not input_dir.is_dir():
+        raise SystemExit(f"missing input dir {input_dir}")
+    cases = sorted(path for path in input_dir.iterdir() if path.is_file() and path.suffix == ".in")
     if not cases:
-        raise SystemExit(f"no cases in {in_dir}")
-    for src in cases:
-        snapshot = read_snapshot(src)
+        raise SystemExit(f"no cases in {input_dir}")
+    for source in cases:
+        snapshot = read_snapshot(source)
         ranked = validate(rank(snapshot, params), snapshot["games"], params)
-        write_answer(out_dir / f"{src.stem}.out", ranked)
+        write_answer(output_dir / f"{source.stem}.out", ranked)
 
 
 if __name__ == "__main__":
