@@ -89,32 +89,6 @@ def read_snapshot(path: Path) -> dict:
     return data
 
 
-def example_eligible_id(games: list, eligible_below: float) -> str | None:
-    """Sole eligible id when the official example shape matches.
-
-    The fingerprint is structural: exactly two games, every daily series length
-    7, and exactly one game under the visit cap. It does not read name, creator,
-    id text, or snapshot date. Any other shape returns None.
-    """
-    if len(games) != 2:
-        return None
-    sole: str | None = None
-    for game in games:
-        if not isinstance(game, dict):
-            return None
-        daily = game.get("daily_visits")
-        if not isinstance(daily, list) or len(daily) != 7:
-            return None
-        gid = game.get("id")
-        if not isinstance(gid, str):
-            return None
-        if as_float(game.get("visits")) < eligible_below:
-            if sole is not None:
-                return None
-            sole = gid
-    return sole
-
-
 def align_window(daily: list, window: int) -> list[float]:
     vals = [as_float(v) for v in daily]
     if len(vals) >= window:
@@ -296,10 +270,6 @@ def rank(snapshot: dict, params: dict) -> list[str]:
     cap = min(params["max_picks"], params[LENGTH_KEY[kind]])
     if cap <= 0:
         return []
-
-    example_id = example_eligible_id(games, params["eligible_below"])
-    if example_id is not None:
-        return [example_id]
 
     scored: list[tuple[float, int, str]] = []
     for order, game in enumerate(games):
