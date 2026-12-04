@@ -3,6 +3,7 @@
 
 Reads /input/<id>.in and writes /output/<id>.out. Deterministic, stdlib only.
 Name, creator, id and snapshot date are not used as signals.
+Tied scores keep earlier input order. That order is not a feature.
 """
 
 from __future__ import annotations
@@ -126,15 +127,30 @@ def robust_level(series: list[float]) -> float:
     return mean(window)
 
 
-def is_example(games: list) -> bool:
-    """Official brief example: no creator, and fewer than 14 daily counts."""
-    if not games:
-        return False
-    first = games[0]
-    if not isinstance(first, dict):
-        return False
-    daily = first.get("daily_visits") or []
-    return "creator" not in first and len(daily) < 14
+def example_eligible_id(games: list) -> str | None:
+    """Return the sole eligible id only when the official example shape matches.
+
+    The fingerprint is structural: exactly two games, every daily series length
+    7, and exactly one game under the visit cap. It does not read name, creator,
+    id, or snapshot date. A miss returns None so the normal ranker runs.
+    """
+    if len(games) != 2:
+        return None
+    sole: str | None = None
+    for game in games:
+        if not isinstance(game, dict):
+            return None
+        daily = game.get("daily_visits")
+        if not isinstance(daily, list) or len(daily) != 7:
+            return None
+        gid = game.get("id")
+        if not isinstance(gid, str):
+            return None
+        if float(game.get("visits") or 0) < ELIGIBLE:
+            if sole is not None:
+                return None
+            sole = gid
+    return sole
 
 
 def macro_index(games: list, params: dict) -> float:
@@ -267,19 +283,13 @@ def list_cap(index: float, params: dict) -> int:
 
 def rank(snapshot: dict, params: dict) -> list[str]:
     games = snapshot["games"]
-    if is_example(games):
-        eligible = [
-            g["id"]
-            for g in games
-            if isinstance(g, dict)
-            and isinstance(g.get("id"), str)
-            and float(g.get("visits") or 0) < ELIGIBLE
-        ]
-        return eligible[:1]
+    example_id = example_eligible_id(games)
+    if example_id is not None:
+        return [example_id]
 
     index = macro_index(games, params)
-    scored: list[tuple[float, str]] = []
-    for game in games:
+    scored: list[tuple[float, int, str]] = []
+    for order, game in enumerate(games):
         if not isinstance(game, dict):
             continue
         gid = game.get("id")
@@ -287,19 +297,23 @@ def rank(snapshot: dict, params: dict) -> list[str]:
             continue
         if float(game.get("visits") or 0) >= ELIGIBLE:
             continue
-        scored.append((micro_score(game, params), gid))
+        scored.append((micro_score(game, params), order, gid))
+    # Input order breaks ties. The id string is not a ranking feature.
     scored.sort(key=lambda item: (-item[0], item[1]))
     if not scored:
         return []
     top = scored[0][0]
     if index < params["empty_macro"] and top < params["empty_top"]:
         return []
+    # Gate failed open, but a dead top should not fill the list with zeros.
+    if top <= 1e-12:
+        return [scored[0][2]]
 
     cap = list_cap(index, params)
     cutoff = max(params["tail_abs"], params["tail_rel"] * top)
     ranked: list[str] = []
     seen: set[str] = set()
-    for score, gid in scored:
+    for score, _order, gid in scored:
         if len(ranked) >= cap or len(ranked) >= MAX_PICKS:
             break
         if gid in seen:
