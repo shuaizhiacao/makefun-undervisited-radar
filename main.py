@@ -123,11 +123,13 @@ def align_window(daily: list, window: int) -> list[float]:
 
 
 def platform_signals(games: list, params: dict) -> tuple[float, float]:
-    """Breadth and platform trend on the shared recent window.
+    """Breadth and platform trend on two equal halves of the shared window.
 
-    Breadth is the share of games whose recent-half mean exceeds the previous
-    half mean by the breadth ratio. Trend is the platform recent-half sum over
-    the previous-half sum. Absolute visit totals are not used.
+    An odd modal length (for example 7) drops the oldest day so each half is
+    n//2 days. Unequal 3-vs-4 splits bias a flat week above 1.0. Breadth is
+    the share of games whose recent-half mean exceeds the previous-half mean
+    by the breadth ratio. Trend is the platform recent-half sum over the
+    previous-half sum. Absolute visit totals are not used.
     """
     usable = [
         g for g in games
@@ -141,17 +143,19 @@ def platform_signals(games: list, params: dict) -> tuple[float, float]:
         n = len(game["daily_visits"])
         counts[n] = counts.get(n, 0) + 1
     window = max(counts, key=lambda n: (counts[n], n))
-    if window < 2:
-        return 0.0, 1.0
     half = window // 2
+    if half < 1:
+        return 0.0, 1.0
+    span = 2 * half
     prev_sum = 0.0
     recent_sum = 0.0
     growing = 0
     ratio = params["breadth_ratio"]
     for game in usable:
         aligned = align_window(game["daily_visits"], window)
-        prev = aligned[:half]
-        recent = aligned[half:]
+        trimmed = aligned[-span:]
+        prev = trimmed[:half]
+        recent = trimmed[half:]
         prev_sum += sum(prev)
         recent_sum += sum(recent)
         if mean(recent) > mean(prev) * ratio:
@@ -169,16 +173,19 @@ def platform_signals(games: list, params: dict) -> tuple[float, float]:
 def week_type(breadth: float, trend: float, params: dict) -> str:
     """Boom, normal, empty, or quiet from breadth and trend only.
 
-    empty_trend is 1.07 rather than 1.05 so a flat high-total week still
-    returns an empty list. The cut stays under the flattest breakthrough
-    trend in the practice set, so a rising week is not called empty.
+    Empty uses normal_breadth_lo as its breadth ceiling, so the band between
+    empty_breadth and that floor cannot fall through to quiet. empty_trend is
+    1.07 rather than 1.05 so a flat high-total week still returns an empty
+    list. The cut stays under the flattest breakthrough trend in the practice
+    set, so a rising week is not called empty.
     """
+    empty_ceiling = max(params["empty_breadth"], params["normal_breadth_lo"])
     if breadth > params["boom_breadth"]:
         return "boom"
+    if trend < params["empty_trend"] and breadth < empty_ceiling:
+        return "empty"
     if params["normal_breadth_lo"] <= breadth <= params["normal_breadth_hi"]:
         return "normal"
-    if trend < params["empty_trend"] and breadth < params["empty_breadth"]:
-        return "empty"
     return "quiet"
 
 
@@ -284,15 +291,15 @@ def game_score(game: dict, params: dict) -> float:
 
 def rank(snapshot: dict, params: dict) -> list[str]:
     games = snapshot["games"]
-    example_id = example_eligible_id(games, params["eligible_below"])
-    if example_id is not None:
-        return [example_id]
-
     breadth, trend = platform_signals(games, params)
     kind = week_type(breadth, trend, params)
     cap = min(params["max_picks"], params[LENGTH_KEY[kind]])
     if cap <= 0:
         return []
+
+    example_id = example_eligible_id(games, params["eligible_below"])
+    if example_id is not None:
+        return [example_id]
 
     scored: list[tuple[float, int, str]] = []
     for order, game in enumerate(games):

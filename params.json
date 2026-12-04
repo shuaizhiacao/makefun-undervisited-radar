@@ -6,7 +6,7 @@
   "boom_breadth": 0.55,
   "normal_breadth_lo": 0.35,
   "normal_breadth_hi": 0.55,
-  "empty_breadth": 0.33,
+  "empty_breadth": 0.35,
   "empty_trend": 1.07,
   "len_quiet": 3,
   "len_normal": 6,
