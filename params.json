@@ -10,8 +10,8 @@
     "boom_breadth": 0.55,
     "normal_breadth_lo": 0.35,
     "normal_breadth_hi": 0.55,
-    "empty_breadth": 0.35,
-    "empty_trend": 1.07
+    "empty_breadth": 0.30,
+    "empty_trend": 1.10
   },
   "lengths": {
     "quiet": 3,
@@ -21,7 +21,7 @@
   },
   "score": {
     "pers_floor": 0.35,
-    "pers_cap": 3.5,
+    "pers_cap": 5.0,
     "fav_weight": 6.0,
     "fav_cap": 0.15,
     "sess_weight": 0.4,
@@ -36,7 +36,7 @@
     "decline_last": 0.7,
     "slope_floor": -0.04,
     "slope_cap": 0.12,
-    "slope_weight": 10.0,
+    "slope_weight": 18.0,
     "short_quality": 0.7
   }
 }

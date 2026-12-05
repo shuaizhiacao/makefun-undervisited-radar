@@ -4,6 +4,10 @@
 Reads INPUT_DIR/*.in and writes OUTPUT_DIR/<id>.out. Stdlib only. Deterministic.
 Name, creator, id, and snapshot date are never features. Equal input scores keep
 file order, which is a tie break, not a signal.
+
+Week length follows platform breadth and trend on eligible games only. A quiet
+week with both new-volume and steady games in the top candidates fills its last
+seat from the other bucket when a pure top-N would stay mono-bucket.
 """
 
 from __future__ import annotations
@@ -14,6 +18,10 @@ import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+NEW_VOLUME_MAX_DAYS = 5.0
+NEW_VOLUME_MIN_MEAN3 = 250.0
+SOFT_TOP = 10
 
 LENGTH_BY_KIND = {
     "quiet": "len_quiet",
@@ -103,13 +111,13 @@ def tail(daily: list, window: int) -> list[float]:
 
 
 def platform_signals(games: list, params: dict) -> tuple[float, float]:
-    """Breadth and platform trend on two equal halves of the modal window.
+    """Breadth and trend on two equal halves of the modal window.
 
-    An odd length (the public example is 7) drops the oldest day so each half
-    has window//2 days. A 3-vs-4 split would lift a flat week above 1.0.
+    Signals use every game that has a daily series, not only eligible games.
+    An odd length drops the oldest day so each half has window//2 days.
     Breadth is the share of all games whose recent-half mean beats the
-    previous-half mean by breadth_ratio. Trend is recent-half platform sum
-    over previous-half platform sum. Absolute visit totals are not used.
+    previous-half mean by breadth_ratio. Trend is the recent-half platform
+    sum over the previous-half platform sum. Absolute visit totals are unused.
     """
     usable = [
         game
@@ -156,13 +164,12 @@ def platform_signals(games: list, params: dict) -> tuple[float, float]:
 
 
 def week_type(breadth: float, trend: float, params: dict) -> str:
-    """Boom, normal, empty, or quiet from breadth and trend only.
+    """Boom, empty, normal, or quiet from breadth and trend only.
 
-    Boom is breadth above boom_breadth. Empty is a low trend and breadth
-    under the shared 0.35 ceiling (empty_breadth and normal_breadth_lo).
-    The empty trend cut is 1.07 so a flat high-total week still returns an
-    empty list, and it stays under the flattest breakthrough week in the
-    practice set. A rising low-breadth week is quiet, not empty.
+    Boom is breadth above boom_breadth. Empty is trend under empty_trend and
+    breadth under max(empty_breadth, normal_breadth_lo), so a 0.30 empty
+    breadth cannot pull the ceiling under the 0.35 normal floor. A flat
+    high-total week stays empty. A rising low-breadth week is quiet.
     """
     empty_ceiling = max(params["empty_breadth"], params["normal_breadth_lo"])
     if breadth > params["boom_breadth"]:
@@ -203,7 +210,7 @@ def log_slope(series: list[float]) -> float:
 
 
 def theil_sen(series: list[float]) -> float:
-    """Median pairwise log slope. Short windows keep the pair count small."""
+    """Median pairwise log slope, skipping adjacent days. Short series use OLS."""
     count = len(series)
     if count < 4:
         return log_slope(series)
@@ -220,9 +227,9 @@ def game_score(game: dict, params: dict) -> float:
     """(recent level / needed_daily) * persistence * conversion, with penalties.
 
     Recent level is the median of the last three daily counts. Persistence is
-    the recent-half mean over the previous-half mean, capped. Conversion uses
+    the recent-half mean over the previous-half mean, clamped. Conversion uses
     favorites per visit and session length. A one-day spike, and a spike that
-    has already faded, are penalized. The log slope is capped so a tiny base
+    has already faded, are penalized. The log slope is clamped so a tiny base
     cannot dominate the rank.
     """
     raw = game.get("daily_visits")
@@ -281,6 +288,52 @@ def game_score(game: dict, params: dict) -> float:
     return ratio * persistence * conversion * penalty * slope_term * quality
 
 
+def is_new_volume(game: dict) -> bool:
+    """A launch still inside five days whose last three days average at least 250."""
+    if as_float(game.get("days_since_release")) > NEW_VOLUME_MAX_DAYS:
+        return False
+    raw = game.get("daily_visits")
+    if not isinstance(raw, list) or not raw:
+        return False
+    return mean([as_float(item) for item in raw[-3:]]) >= NEW_VOLUME_MIN_MEAN3
+
+
+def soft_dual_bucket(
+    scored: list[tuple[float, int, str, bool]],
+    cap: int,
+) -> list[str]:
+    """Fill cap seats in score order, skipping a mono last seat when the other bucket remains.
+
+    scored is already sorted score desc, file order asc, and deduped by id.
+    Soft dual-bucket runs only when both buckets appear in the top SOFT_TOP.
+    The last seat is skipped when taking it would leave one bucket unused and
+    a later candidate still belongs to that other bucket.
+    """
+    if cap <= 0:
+        return []
+    top = scored[:SOFT_TOP]
+    if cap < 2 or not any(item[3] for item in top) or not any(not item[3] for item in top):
+        return [item[2] for item in scored[:cap]]
+
+    picked: list[tuple[float, int, str, bool]] = []
+    index = 0
+    while index < len(scored) and len(picked) < cap:
+        item = scored[index]
+        if len(picked) == cap - 1:
+            has_new = any(chosen[3] for chosen in picked)
+            has_steady = any(not chosen[3] for chosen in picked)
+            mono = has_new != has_steady
+            other_later = any(
+                later[3] != item[3] for later in scored[index + 1:]
+            )
+            if mono and item[3] == has_new and other_later:
+                index += 1
+                continue
+        picked.append(item)
+        index += 1
+    return [item[2] for item in picked]
+
+
 def rank(snapshot: dict, params: dict) -> list[str]:
     games = snapshot["games"]
     breadth, trend = platform_signals(games, params)
@@ -289,28 +342,23 @@ def rank(snapshot: dict, params: dict) -> list[str]:
     if cap <= 0:
         return []
 
-    scored: list[tuple[float, int, str]] = []
+    scored: list[tuple[float, int, str, bool]] = []
+    seen_ids: set[str] = set()
     for order, game in enumerate(games):
         if not isinstance(game, dict):
             continue
         game_id = game.get("id")
-        if not isinstance(game_id, str):
+        if not isinstance(game_id, str) or game_id in seen_ids:
             continue
         if as_float(game.get("visits")) >= params["eligible_below"]:
             continue
-        scored.append((game_score(game, params), order, game_id))
+        seen_ids.add(game_id)
+        scored.append((game_score(game, params), order, game_id, is_new_volume(game)))
     scored.sort(key=lambda item: (-item[0], item[1]))
 
-    ranked: list[str] = []
-    seen: set[str] = set()
-    for _score, _order, game_id in scored:
-        if game_id in seen:
-            continue
-        ranked.append(game_id)
-        seen.add(game_id)
-        if len(ranked) >= cap:
-            break
-    return ranked
+    if kind == "quiet" and cap >= 2:
+        return soft_dual_bucket(scored, cap)
+    return [item[2] for item in scored[:cap]]
 
 
 def validate(ranked: list[str], games: list, params: dict) -> list[str]:

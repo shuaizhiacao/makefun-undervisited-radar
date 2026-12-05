@@ -1,12 +1,7 @@
 # Undervisited Radar
 
-Ranks games under 25,000 visits that can still reach 100,000. Week type comes from breadth and platform trend only. List length is 3 (quiet), 6 (normal), 10 (boom), or 0 (empty).
+Ranks eligible Roblox games (under 25,000 visits) that can still reach 100,000 within 30 days. Stdlib Python. MIT.
 
-[![Rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/shuaizhiacao/makefun-undervisited-radar/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![Reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/shuaizhiacao/makefun-undervisited-radar/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+AskSurf week lengths come from platform breadth and trend on eligible games: quiet 3, normal 6, boom 10. v2 marks an empty week when trend is under 1.10 and breadth is under `max(empty_breadth 0.30, normal_breadth_lo 0.35)`, and writes no picks. A quiet week uses a soft dual-bucket fill so the last seat can take the other of new-volume (released within 5 days, last-3 mean at least 250) and steady when both appear in the top 10. Score knobs: persistence cap 5, slope weight 18.
 
-```bash
-INPUT_DIR=./input OUTPUT_DIR=./output python3 main.py
-```
-
-Deterministic, stdlib-only. Reads `INPUT_DIR/<id>.in`, writes `OUTPUT_DIR/<id>.out`.
+Name, creator, id, and snapshot date are not features.
